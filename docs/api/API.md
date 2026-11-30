@@ -59,7 +59,7 @@
 
 ### POST /api/v1/rules/test  `[admin]`
 
-规则模拟器——与客户端 `RulesRepository.ruleSetFor(pkg)` 同源：全局 + 应用专属关键词/ViewID/选择器合并匹配，禁用开关置 `hit=false`。
+规则模拟器——与客户端 `RulesRepository.ruleSetFor(pkg)` 同源：全局 + 应用专属关键词/ViewID/选择器合并匹配，禁用开关置 `hit=false`。载荷必须是 JSON 对象，`null`/数组/标量按 `400` 拒绝。
 
 ```json
 // 请求 { "pkg": "com.x", "text": "跳过广告", "viewId": "com.x:id/skip" }
@@ -73,14 +73,18 @@
 批量补报（读体前先按 IP 预检限流）。`deviceId` 由客户端首次运行时生成并持久化，至少 8 个字符；`ts` 使用 Unix 毫秒时间戳。
 
 ```json
-{ "deviceId": "≥8字符", "events": [ { "eventId": "可选稳定事件ID", "pkg": "com.x", "label": "应用友好名（可选，缺失回退 pkg）", "channel": "text|viewId|selector", "ts": 123 } ] }
+{ "deviceId": "≥8字符", "epoch": "可选安装期标识（8-64位 [A-Za-z0-9_-]）", "events": [ { "seq": 1, "eventId": "可选稳定事件ID", "pkg": "com.x", "label": "应用友好名（可选，缺失回退 pkg）", "channel": "text|viewId|selector", "ts": 123 } ] }
 ```
 
 每个事件可带可选 `label`（应用友好名，≤256 字符）；缺失或为空时服务端回退 `pkg`，保证旧客户端不传 label 也能在统计页显示包名。最多 50 条，非法事件被静默跳过；全部无效返回 `400`。
 
-`eventId` 若提供，须匹配 `^[A-Za-z0-9_.:-]{1,128}$`，同一事件重试必须复用。去重键为 `(deviceId, eventId)` 的 SHA-256，和计数一同持久化，重启后仍有效；保留窗口随统计分片清理（默认 90 天），每日最多保存 20000 个新 ID，达到容量后拒绝整批并返回 `503`。未提供 ID 的旧客户端及 v0 上报保持逐次计数，不能保证重试去重；客户端当前尚未生成事件 ID 或实现离线队列。
+**事件时间归属**：`ts` 为事件发生时刻（Unix 毫秒）。服务端按 `STATS_TZ`（IANA 时区，默认 `Asia/Shanghai`）把 `ts` 钳制到「最近 7 天内」后归入对应日期分片——23:59 发生、次日 00:01 到达的事件计入前一天；`ts` 缺失、为 0 或超出窗口的事件回退为服务端接收时间。`STATS_EVENT_TIME=off` 可关闭该行为（全部按接收时间归档）。
 
-响应 `{"ok":true,"accepted":N,"duplicates":D}`，`accepted` 只含本次新增事件。成功响应前写入当日分片（临时文件写入、文件 fsync、rename），写入失败返回 `500` 并回滚本批内存计数和 ID；重试可以重新提交。该保证针对进程异常退出，不承诺断电场景的目录元数据持久化。事件按服务端接收日期归档，客户端 `ts` 不决定分片。v0 成功响应也在写盘后返回。
+**幂等（epoch + seq）**：客户端离线队列为每个事件分配 `epoch` 内单调递增的 `seq`；`epoch` 为安装期随机标识，重装后 seq 从 1 重来但 epoch 变化。服务端按 `(deviceId, epoch)` 维护 seq 高水位：`seq ≤ 高水位` 判重复丢弃，`seq > 高水位` 接受并推进；seq 空洞（丢失的序号）不阻塞后续事件。仅当批次带 `epoch` 且全部事件带 `seq` 时启用；旧客户端不带这两个字段时退回逐次计数。高水位为进程内存态（24h TTL、5 万键上限），重启后首批可能重复计数——与 `eventId` 去重叠加使用可进一步收窄窗口。
+
+`eventId` 若提供，须匹配 `^[A-Za-z0-9_.:-]{1,128}$`，同一事件重试必须复用。去重键为 `(deviceId, eventId)` 的 SHA-256，和计数一同持久化，重启后仍有效；保留窗口随统计分片清理（默认 90 天），每日最多保存 20000 个新 ID，达到容量后拒绝整批并返回 `503`。未提供 ID 的旧客户端及 v0 上报保持逐次计数，不能保证重试去重。
+
+响应 `{"ok":true,"accepted":N,"duplicates":D,"gaps":G}`，`accepted` 只含本次新增事件，`duplicates` 含 seq 高水位判重与 eventId 判重之和，`gaps` 为 seq 空洞数（仅幂等启用时非零）。成功响应前写入对应日期分片（临时文件写入、文件 fsync、rename），写入失败返回 `500` 并回滚本批内存计数和 ID；重试可以重新提交。该保证针对进程异常退出，不承诺断电场景的目录元数据持久化。v0 成功响应也在写盘后返回。
 
 ### GET /api/v1/stats/summary
 
@@ -111,7 +115,7 @@
 | `1` | 历史 | v1 载荷（`globalKeywords` / `globalViewIds` / `apps` / `disabled`） |
 | `2` | **当前** | 新增 `selectors` 字段（`rules.globalSelectors` + `apps.*.selectors`）；`MIN_SCHEMA_VERSION` 保持 1 |
 
-兼容约定：服务端按 `MIN` 校验、客户端按 `schemaVersion` 决定是否解析新字段；选择器是纯增量字段，旧客户端照常加载并忽略，停发即回退 schema 1 行为。存量 `rules.json` 的 `schemaVersion` 低于当前值时由兼容层单向补齐（`hash` 的计算输入含 `schemaVersion`，客户端会因此多同步一次，属预期）。语法、校验上限与契约夹具见 [DESIGN-PHASE1-SELECTOR.md](../planning/DESIGN-PHASE1-SELECTOR.md)（步骤 C）。
+兼容约定：服务端按 `MIN` 校验、客户端按 `schemaVersion` 决定是否解析新字段；选择器是纯增量字段，旧客户端照常加载并忽略，停发即回退 schema 1 行为。存量 `rules.json` 的 `schemaVersion` 低于当前值时由兼容层单向补齐（`hash` 的计算输入含 `schemaVersion`，客户端会因此多同步一次，属预期）。v0 平铺形状（只有 `keywords`/`viewIds`/`selectors`/`packages`，无 `rules` 体）的存量文件在加载时由平铺 `packages` 提升为 `rules.apps`，并按应用级 `disabled` 标记重建 `rules.disabled`，迁移后形状与发布路径产出完全一致。语法、校验上限与契约夹具见 [DESIGN-PHASE1-SELECTOR.md](../planning/DESIGN-PHASE1-SELECTOR.md)（步骤 C）。
 
 ## v0 兼容协议（旧客户端，形状不变）
 

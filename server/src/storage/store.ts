@@ -40,6 +40,14 @@ export function createStore(
     }
   }
 
+  // STATS_TZ 校验必须先于 openDatabase：StatsRepository 构造期才校验的话，
+  // 非法时区会把已打开的 DB 句柄泄漏（失败路径无法 dispose）。
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: config.STATS_TZ });
+  } catch {
+    throw new Error(`STATS_TZ must be a valid IANA timezone, got ${JSON.stringify(config.STATS_TZ)}`);
+  }
+
   const dbManager: DatabaseManager = openDatabase(config.DB_FILE);
   const db = dbManager.db;
 
@@ -68,14 +76,16 @@ export function createStore(
   const _internal = {
     computeHash,
     listStatsDays: () => statsRepo.listStatsDays(),
+    getDayKey: (date?: Date) => statsRepo.getDayKey(date),
+    resolveEventTime: (eventTs: number | undefined, now?: number) => statsRepo.resolveEventTime(eventTs, now),
   };
 
   return {
     computeHash,
     getRules: () => rulesRepo.getRules(),
     saveRules: (cleaned: any) => rulesRepo.saveRules(cleaned),
-    recordSkip: (pkgRaw: string, labelRaw: string, channelRaw: string, day?: string) =>
-      statsRepo.recordSkip(pkgRaw, labelRaw, channelRaw, day),
+    recordSkip: (pkgRaw: string, labelRaw: string, channelRaw: string, dayOrTs?: string | number) =>
+      statsRepo.recordSkip(pkgRaw, labelRaw, channelRaw, dayOrTs),
     recordBatch: (deviceId: string, events: any[]) =>
       statsRepo.recordBatch(deviceId, events),
     storageHealthy: () => statsRepo.storageHealthy(),
@@ -97,8 +107,8 @@ export const computeHashExport = computeHash;
 export { computeHashExport as computeHash };
 export const getRules = () => defaultStoreInstance.getRules();
 export const saveRules = (cleaned: any) => defaultStoreInstance.saveRules(cleaned);
-export const recordSkip = (pkgRaw: string, labelRaw: string, channelRaw: string, day?: string) =>
-  defaultStoreInstance.recordSkip(pkgRaw, labelRaw, channelRaw, day);
+export const recordSkip = (pkgRaw: string, labelRaw: string, channelRaw: string, dayOrTs?: string | number) =>
+  defaultStoreInstance.recordSkip(pkgRaw, labelRaw, channelRaw, dayOrTs);
 export const recordBatch = (deviceId: string, events: any[]) =>
   defaultStoreInstance.recordBatch(deviceId, events);
 export const storageHealthy = () => defaultStoreInstance.storageHealthy();

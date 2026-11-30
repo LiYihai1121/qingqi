@@ -68,7 +68,12 @@ export function createRulesApi(
     );
   };
 
-  const v0_publish: Handler = async (req, _url, ctx) => {
+  /**
+   * v0/v1 共用发布管线：限流 → 鉴权 → 读体 → 清洗 → If-Match → 写盘 → 回执。
+   * 两路由语义完全一致；任何分叉都必须同步 API 文档与两侧测试。
+   */
+  async function publishRules(req: Request, ctx: { ip: string }): Promise<Response> {
+    // 限流先于鉴权：401/503 不计入令牌桶的话，admin token 可被无限速暴力破解
     if (!limitWrite(req, ctx.ip)) return errorJson(429, "rate limited");
     const auth = requireAdmin(req);
     if (!auth.ok) return errorJson(auth.status, auth.error);
@@ -92,33 +97,10 @@ export function createRulesApi(
     }
     const version = saveRules(cleaned);
     return jsonResponse({ ok: true, version, hash: getRules().hash });
-  };
+  }
 
-  const v1_publish: Handler = async (req, _url, ctx) => {
-    if (!limitWrite(req, ctx.ip)) return errorJson(429, "rate limited");
-    const auth = requireAdmin(req);
-    if (!auth.ok) return errorJson(auth.status, auth.error);
-    let body: string;
-    try {
-      body = await readBody(req);
-    } catch (e: any) {
-      return errorResponseFrom(e);
-    }
-    let parsed: any;
-    try {
-      parsed = safeJsonParse(body, config.MAX_APPS * 8 + 20);
-    } catch (e: any) {
-      return errorResponseFrom(e);
-    }
-    const cleaned = cleanRules(parsed);
-    if (!cleaned) return errorJson(400, "invalid rules payload");
-    const expected = req.headers.get("if-match");
-    if (expected && expected !== getRules().hash && expected !== "*") {
-      return errorJson(412, "rules changed; reload before publishing");
-    }
-    const version = saveRules(cleaned);
-    return jsonResponse({ ok: true, version, hash: getRules().hash });
-  };
+  const v0_publish: Handler = (req, _url, ctx) => publishRules(req, ctx);
+  const v1_publish: Handler = (req, _url, ctx) => publishRules(req, ctx);
 
   /** 简单选择器：`[key]`、`[key op "value"]`；op ∈ `=` `*` `^` `$`（与客户端文法一致） */
   const SIMPLE_SELECTOR_RE = /\[(text|desc|vid|click)(?:([*^$]?=)"([^"]*)")?\]/g;
@@ -187,6 +169,13 @@ export function createRulesApi(
     } catch (e: any) {
       return errorResponseFrom(e);
     }
+    // 载荷必须是 JSON 对象：null/数组/标量均为非法载荷（400）。不能直接取
+    // 属性——null 会抛 TypeError 落进 server 层兜底变成 500，违背状态码表
+    // 「400=载荷非法」的约定。其余上报/发布端点经 clean* 入口已有同款守卫。
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return errorJson(400, "invalid test payload");
+    }
+    // 与客户端 RulesRepository.ruleSetFor(pkg) 同源：全局 + 应用专属 + 禁用开关
     const pkgRaw = typeof parsed.pkg === "string" ? parsed.pkg.trim() : "";
     const pkg = isValidPackage(pkgRaw) ? pkgRaw : "";
     const sample = String(parsed.text ?? "").toLowerCase();

@@ -19,6 +19,11 @@ export class StatsRepository {
   private disposed = false;
   private lastLoadedStatsDir = "";
   private readonly flushDelayMs: number;
+  private readonly dayFormatter: Intl.DateTimeFormat;
+
+  /** 事件时间归日的钳制窗口：离线队列上限 7 天，对齐客户端队列语义 */
+  private static readonly EVENT_TS_PAST_MS = 7 * 24 * 3600 * 1000;
+  private static readonly EVENT_TS_FUTURE_MS = 5 * 60 * 1000;
 
   constructor(
     private db: Database,
@@ -27,6 +32,21 @@ export class StatsRepository {
   ) {
     this.flushDelayMs = options.flushDelayMs ?? 5000;
     this.lastLoadedStatsDir = config.STATS_DIR;
+    /**
+     * 日键时区：STATS_TZ（IANA）。「今天」是产品语义，跟部署地一致；
+     * 固定偏移在 DST 地区会错一小时，UTC 则与用户直觉错位 8 小时（R2）。
+     * 非法时区名在 store 创建期快速失败，而不是在首次上报时炸掉。
+     */
+    try {
+      this.dayFormatter = new Intl.DateTimeFormat("en-US", {
+        timeZone: config.STATS_TZ,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      });
+    } catch {
+      throw new Error(`STATS_TZ must be a valid IANA timezone, got ${JSON.stringify(config.STATS_TZ)}`);
+    }
   }
 
   private checkStatsDirSync(): void {
@@ -37,16 +57,42 @@ export class StatsRepository {
   }
 
   public getDayKey(date: Date = new Date()): string {
-    try {
-      return new Intl.DateTimeFormat("en-CA", {
-        timeZone: this.config.STATS_TZ || "Asia/Shanghai",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }).format(date);
-    } catch {
-      return date.toISOString().slice(0, 10);
+    const parts = this.dayFormatter.formatToParts(date);
+    const y = parts.find((p) => p.type === "year")?.value ?? "0000";
+    const m = parts.find((p) => p.type === "month")?.value ?? "00";
+    const d = parts.find((p) => p.type === "day")?.value ?? "00";
+    return `${y}-${m}-${d}`;
+  }
+
+  /**
+   * 解析上报事件的归日时间（A3）。
+   *
+   * 上报端点无鉴权，客户端自报 ts 不可信：窗口内（now-7d ~ now+5min）
+   * 才采信事件时间，越界一律回退到服务端当前时间并计 clamped——
+   * 既防止伪造 ts 造出海量日分片（磁盘 DoS），也保证离线补报不错日。
+   * STATS_EVENT_TIME=off 时整体回退旧行为（忽略 ts）。
+   */
+  public resolveEventTime(
+    eventTs: number | undefined,
+    now: number = Date.now()
+  ): { ts: number; day: string; clamped: boolean } {
+    const todayKey = this.getDayKey(new Date(now));
+    const fallback = { ts: now, day: todayKey, clamped: false };
+    if (!this.config.STATS_EVENT_TIME) return fallback;
+    if (typeof eventTs !== "number" || !Number.isFinite(eventTs)) return fallback;
+    const windowMs = Math.min(
+      StatsRepository.EVENT_TS_PAST_MS,
+      this.config.STATS_RETENTION_DAYS * 24 * 3600 * 1000
+    );
+    if (windowMs <= 0) return fallback;
+    if (eventTs < now - windowMs || eventTs > now + StatsRepository.EVENT_TS_FUTURE_MS) {
+      return { ts: now, day: todayKey, clamped: true };
     }
+    const day = this.getDayKey(new Date(eventTs));
+    // 未来 5 分钟跨零点时 day 会落到「明天」：分片只允许 [today-retention, today]，
+    // 越界回退今天，防止单个请求制造窗口外日键。
+    if (day > todayKey) return { ts: now, day: todayKey, clamped: true };
+    return { ts: eventTs, day, clamped: false };
   }
 
   public backupStamp(): string {
@@ -56,14 +102,29 @@ export class StatsRepository {
     return `${iso}-${this.backupSeq}-${rand}`;
   }
 
+  /**
+   * 单条上报入口。
+   * dayOrTs 为 number/undefined 时按事件时间归日（resolveEventTime 钳制）；
+   * 为 "YYYY-MM-DD" 字符串时视为显式日键直写（测试与运维路径，绕过钳制）。
+   */
   public recordSkip(
     pkgRaw: string,
     labelRaw: string,
     channelRaw: string,
-    day = this.getDayKey()
+    dayOrTs?: string | number
   ): void {
     this.checkStatsDirSync();
-    this.doRecordSkip(pkgRaw, labelRaw, channelRaw, day);
+    let day: string;
+    let eventTsMs: number;
+    if (typeof dayOrTs === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dayOrTs)) {
+      day = dayOrTs;
+      eventTsMs = Date.parse(`${dayOrTs}T00:00:00.000Z`);
+    } else {
+      const resolved = this.resolveEventTime(dayOrTs as number | undefined);
+      day = resolved.day;
+      eventTsMs = resolved.ts;
+    }
+    this.doRecordSkip(pkgRaw, labelRaw, channelRaw, day, eventTsMs);
     this.summaryCache = null;
     this.dirtyDays.add(day);
     this.scheduleFlush(day);
@@ -73,7 +134,8 @@ export class StatsRepository {
     pkgRaw: string,
     labelRaw: string,
     channelRaw: string,
-    day: string
+    day: string,
+    eventTsMs: number
   ): void {
     const pkg = String(pkgRaw).slice(0, 256);
     const label = String(labelRaw ?? "").slice(0, 256);
@@ -126,18 +188,41 @@ export class StatsRepository {
     this.db.run(
       `INSERT INTO stats_events (day, ts, pkg, label, channel)
        VALUES (?, ?, ?, ?, ?);`,
-      [day, new Date().toISOString(), pkg, label, channel]
+      [day, new Date(eventTsMs).toISOString(), pkg, label, channel]
     );
   }
 
+  /**
+   * Persist counters and optional device-scoped dedup IDs in the daily shards.
+   *
+   * 事件按各自 ts 归日（resolveEventTime 钳制后），一个批次可能跨多个日分片
+   * （离线补报的典型形态）。按日分组后逐日「事务 → flushDay」，
+   * 单日失败只回滚该日；已成功的日分片在重试时经 stats_dedup 去重，不会双计。
+   */
   public recordBatch(
     deviceId: string,
-    events: Array<{ pkg: string; label: string; channel: string; eventId?: string }>
+    events: Array<{ pkg: string; label: string; channel: string; ts?: number; eventId?: string }>
   ): number {
     this.checkStatsDirSync();
-    const day = this.getDayKey();
-    const newKeys = new Set<string>();
-    let accepted = 0;
+    // 先统一解析归日：同一批内 now 只取一次，避免跨零点时同批事件拆到不同「今天」
+    const now = Date.now();
+    const byDay = new Map<
+      string,
+      Array<{ pkg: string; label: string; channel: string; ts: number; eventId?: string }>
+    >();
+    for (const event of events) {
+      const resolved = this.resolveEventTime(event.ts, now);
+      const item = {
+        pkg: event.pkg,
+        label: event.label,
+        channel: event.channel,
+        ts: resolved.ts,
+        eventId: event.eventId,
+      };
+      const list = byDay.get(resolved.day);
+      if (list) list.push(item);
+      else byDay.set(resolved.day, [item]);
+    }
 
     const findDedup = this.db.prepare("SELECT 1 FROM stats_dedup WHERE dedup_key = ?;");
     const countDedup = this.db.prepare("SELECT COUNT(*) as c FROM stats_dedup WHERE day = ?;");
@@ -145,48 +230,55 @@ export class StatsRepository {
       "INSERT INTO stats_dedup (dedup_key, day, created_at) VALUES (?, ?, ?);"
     );
 
-    const now = new Date().toISOString();
-
-    const runBatch = this.db.transaction(() => {
-      for (const event of events) {
-        let key: string | undefined;
-        if (event.eventId) {
-          key = crypto
-            .createHash("sha256")
-            .update(JSON.stringify([deviceId, event.eventId]))
-            .digest("hex");
-
-          if (newKeys.has(key) || findDedup.get(key)) {
-            continue;
-          }
-
-          const c = (countDedup.get(day) as { c: number }).c;
-          if (c >= 20000) {
-            throw Object.assign(new Error("daily event ID capacity exceeded"), { statusCode: 503 });
-          }
-        }
-
-        this.doRecordSkip(event.pkg, event.label, event.channel, day);
-
-        if (key) {
-          insertDedup.run(key, day, now);
-          newKeys.add(key);
-        }
-        accepted++;
-      }
-      this.flushDay(day);
-    });
+    const nowIso = new Date().toISOString();
+    let accepted = 0;
 
     try {
-      runBatch();
-      if (!this.db.inTransaction) {
+      for (const [day, dayEvents] of byDay) {
+        const newKeys = new Set<string>();
+        const runBatch = this.db.transaction(() => {
+          for (const event of dayEvents) {
+            let key: string | undefined;
+            if (event.eventId) {
+              key = crypto
+                .createHash("sha256")
+                .update(JSON.stringify([deviceId, event.eventId]))
+                .digest("hex");
+
+              if (newKeys.has(key) || findDedup.get(key)) {
+                continue;
+              }
+
+              const c = (countDedup.get(day) as { c: number }).c;
+              if (c >= 20000) {
+                throw Object.assign(new Error("daily event ID capacity exceeded"), { statusCode: 503 });
+              }
+            }
+
+            this.doRecordSkip(event.pkg, event.label, event.channel, day, event.ts);
+
+            if (key) {
+              insertDedup.run(key, day, nowIso);
+              newKeys.add(key);
+            }
+            accepted++;
+          }
+          this.flushDay(day);
+        });
+
         try {
-          this.db.run("PRAGMA wal_checkpoint(PASSIVE);");
-        } catch {}
+          runBatch();
+          if (!this.db.inTransaction) {
+            try {
+              this.db.run("PRAGMA wal_checkpoint(PASSIVE);");
+            } catch {}
+          }
+        } catch (e) {
+          this.summaryCache = null;
+          throw e;
+        }
+        this.dirtyDays.add(day);
       }
-    } catch (e) {
-      this.summaryCache = null;
-      throw e;
     } finally {
       findDedup.finalize();
       countDedup.finalize();
@@ -194,8 +286,6 @@ export class StatsRepository {
     }
 
     this.summaryCache = null;
-    this.dirtyDays.add(day);
-
     return accepted;
   }
 
