@@ -31,7 +31,7 @@ repos:
 
   # Kotlin formatting with ktlint
   - repo: https://github.com/shyiko/ktlint
-    rev: c26a4ffd277863086538ec8befd1cb20fd0b63e0 # 1.8.0
+    rev: 7df604178cc349825efb95ce12305a16d95bab31 # 2.0.0
     hooks:
       - id: ktlint
         files: \.(kt|kts)$
