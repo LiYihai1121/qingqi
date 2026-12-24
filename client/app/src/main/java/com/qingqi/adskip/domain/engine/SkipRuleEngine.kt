@@ -4,13 +4,17 @@ import com.qingqi.adskip.domain.engine.selector.SelectorMatcher
 import java.util.Locale
 
 /**
- * 命中通道：目标节点由哪条规则通道命中。
+ * 命中通道：目标节点由哪条规则通道命中；[reportChannel] 为上报协议字段值（`text|viewId|selector`）。
  *
  * 护栏据此决定「无可点击路径」时的兜底策略（见 [SafetyGuard.canClick]）：
  * 选择器通道逐条人工编写、快照驱动、可审计，允许坐标手势兜底；
  * 文本/ViewID 通道命中时维持原契约不放行。
  */
-enum class MatchChannel { SELECTOR, TEXT, VIEW_ID }
+enum class MatchChannel(val reportChannel: String) {
+    SELECTOR("selector"),
+    TEXT("text"),
+    VIEW_ID("viewId"),
+}
 
 /** 引擎命中结果：目标节点 + 命中通道。 */
 data class MatchResult(val target: AdNode, val channel: MatchChannel)

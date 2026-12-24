@@ -290,9 +290,35 @@ class SyncClientTest {
         val event = body.getJSONArray("events").getJSONObject(0)
         assertEquals("com.test.app", event.getString("pkg"))
         assertEquals("skip", event.getString("label"))
+        assertEquals("text", event.getString("channel"))
         assertEquals(1L, event.getLong("seq"))
         assertTrue(event.has("ts"))
         // 2xx 后队列应排空
+        await { queue.size() == 0 }
+    }
+
+    @Test
+    fun `reportSkip forwards matched channel into batch report payload`() {
+        server.enqueue(MockResponse().setResponseCode(200))
+        val (queue, _) = newQueue()
+
+        SyncClient.reportSkip(
+            server.url("/").toString(),
+            "com.sina.weibo",
+            "微博",
+            "device-123",
+            emptyList(),
+            queue,
+            channel = "selector",
+        )
+
+        val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("/api/v1/reports/batch", request.path)
+        val event = JSONObject(request.body.readUtf8())
+            .getJSONArray("events")
+            .getJSONObject(0)
+        assertEquals("com.sina.weibo", event.getString("pkg"))
+        assertEquals("selector", event.getString("channel"))
         await { queue.size() == 0 }
     }
 
