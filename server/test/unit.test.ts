@@ -10,8 +10,6 @@ import {
   isValidKeyword,
   isValidViewIdRule,
   isValidPackage,
-  PKG_RE,
-  VID_RE,
 } from "../src/utils/validate";
 import { applyCors } from "../src/utils/httpUtil";
 import { checkAdminAuth, requireAdmin } from "../src/middleware/auth";

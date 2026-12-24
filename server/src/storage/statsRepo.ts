@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 import type { Config } from "../config";
-import type { AppStat, SkipEvent, StatsDay, StatsSummary } from "../types/rules";
+import type { SkipEvent, StatsDay, StatsSummary } from "../types/rules";
 import { migrateLegacyData } from "./migration";
 
 const OVERFLOW_APP_KEY = "_other";

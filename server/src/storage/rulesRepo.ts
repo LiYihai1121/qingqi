@@ -4,7 +4,7 @@ import * as path from "node:path";
 import * as crypto from "node:crypto";
 import type { Config } from "../config";
 import type { CleanedRules, RulesPackage } from "../types/rules";
-import { computeHash, ensureCompatShape, defaultRules } from "./migration";
+import { computeHash, ensureCompatShape } from "./migration";
 
 export class RulesRepository {
   private rulesCache: RulesPackage | null = null;

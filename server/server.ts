@@ -83,7 +83,7 @@ export function startServer(options: StartOptions = {}): AppServer {
   const store = createStore(config);
   const limiter = createRateLimiter(config);
   const access = createAccessLog();
-  const { handleApi } = createApi(config, store, limiter, access, options.filterRulesPath);
+  const { handleApi, dispose: disposeApi } = createApi(config, store, limiter, access, options.filterRulesPath);
   const { withCors, applySecurityHeaders: secureHeaders } = createHttpUtils(config);
   const applySecurityHeaders = (response: Response) => { secureHeaders(response.headers); return response; };
   const { recordAccess } = access;
@@ -152,6 +152,7 @@ export function startServer(options: StartOptions = {}): AppServer {
   });
 
   } catch (error) {
+    disposeApi();
     store.dispose();
     limiter.dispose();
     throw error;
@@ -228,6 +229,7 @@ export function startServer(options: StartOptions = {}): AppServer {
           store.flush();
         } finally {
           if (timer) clearTimeout(timer);
+          disposeApi();
           store.dispose();
           limiter.dispose();
         }

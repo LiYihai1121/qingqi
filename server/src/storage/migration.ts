@@ -66,7 +66,7 @@ export function ensureCompatShape(input: unknown, config: Config): RulesPackage 
       .map(([pkg]) => pkg);
   }
 
-  for (const [pkg, rule] of Object.entries(r.apps as Record<string, any>)) {
+  for (const rule of Object.values(r.apps as Record<string, any>)) {
     if (!rule || typeof rule !== "object" || Array.isArray(rule)) continue;
     if (!Array.isArray(rule.selectors)) rule.selectors = [];
   }

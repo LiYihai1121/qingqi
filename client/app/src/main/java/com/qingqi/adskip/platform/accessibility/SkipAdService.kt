@@ -318,8 +318,8 @@ class SkipAdService : AccessibilityService() {
     }
 
     private fun dispatchNodeGesture(node: com.qingqi.adskip.domain.engine.AdNode): Boolean {
-        val cx = node.centerX()
-        val cy = node.centerY()
+        val cx = node.centerX().coerceAtLeast(0f)
+        val cy = node.centerY().coerceAtLeast(0f)
         val path = Path().apply {
             moveTo(cx, cy)
             lineTo(cx + 1f, cy + 1f)

@@ -102,13 +102,6 @@ export function createHttpUtils(config: Config = defaultConfig) {
     return new Response(null, { status });
   }
 
-  function htmlResponse(html: string): Response {
-    const headers = new Headers();
-    headers.set("Content-Type", "text/html; charset=utf-8");
-    applyHtmlSecurityHeaders(headers);
-    return new Response(html, { status: 200, headers });
-  }
-
   /** 读取请求体：必须显式声明 application/json（阻断跨站表单伪造），超过 MAX_BODY 抛 413 */
   async function readBody(req: Request): Promise<string> {
     const ct = (req.headers.get("content-type") ?? "").toLowerCase();
@@ -167,7 +160,7 @@ export function createHttpUtils(config: Config = defaultConfig) {
     return parsed;
   }
 
-  return { applyCors, applySecurityHeaders, withCors, jsonResponse, errorJson, errorResponseFrom, statusResponse, htmlResponse, readBody, safeJsonParse };
+  return { applyCors, applySecurityHeaders, withCors, jsonResponse, errorJson, errorResponseFrom, statusResponse, readBody, safeJsonParse };
 }
 
-export const { applyCors, applySecurityHeaders, withCors, jsonResponse, errorJson, errorResponseFrom, statusResponse, htmlResponse, readBody, safeJsonParse } = createHttpUtils();
+export const { applyCors, applySecurityHeaders, withCors, jsonResponse, errorJson, errorResponseFrom, statusResponse, readBody, safeJsonParse } = createHttpUtils();

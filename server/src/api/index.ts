@@ -83,7 +83,11 @@ export function createApi(
     });
   }
 
-  return { handleApi };
+  function dispose(): void {
+    reportsApi.dispose();
+  }
+
+  return { handleApi, dispose };
 }
 
 export const { handleApi } = createApi();
