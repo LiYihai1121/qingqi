@@ -22,6 +22,7 @@ import com.qingqi.adskip.data.remote.SyncClient
 import com.qingqi.adskip.data.repository.RulesRepository
 import com.qingqi.adskip.data.repository.StatsRepository
 import com.qingqi.adskip.domain.engine.IqiyiSplashRule
+import com.qingqi.adskip.domain.engine.MatchChannel
 import com.qingqi.adskip.domain.engine.SafetyGuard
 import com.qingqi.adskip.domain.engine.SkipRuleEngine
 import com.qingqi.adskip.platform.device.AccessibilityStatus
@@ -273,7 +274,8 @@ class SkipAdService : AccessibilityService() {
         if (!AppEvents.testActive) {
             Toast.makeText(this, getString(R.string.toast_skipped, label), Toast.LENGTH_SHORT).show()
         }
-        // S1：上报经证书锁定通道——取已配 pins 传入，未配时 reportSkip 内部 fail-closed 拒发
+        // S1：上报经证书锁定通道——取已配 pins 传入，未配时 reportSkip 内部 fail-closed 拒发。
+        // channel 上报真实命中通道；爱奇艺窄匹配是本地手工规则，归入 selector 桶。
         syncClient.reportSkip(
             Prefs.getServerUrl(this),
             pkg,
@@ -281,6 +283,7 @@ class SkipAdService : AccessibilityService() {
             Prefs.getDeviceId(this),
             Prefs.getCertPins(this),
             reportQueue,
+            channel = ruleMatch?.channel?.reportChannel ?: MatchChannel.SELECTOR.reportChannel,
         )
         AppEvents.emitSkipped(label)
         // 广播一律 setPackage 收窄到本应用：ACTION_SKIPPED 携带用户正在使用的应用名，

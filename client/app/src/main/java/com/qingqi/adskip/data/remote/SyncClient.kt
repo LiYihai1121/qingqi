@@ -267,13 +267,14 @@ object SyncClient {
         deviceId: String,
         pins: List<String>,
         queue: ReportQueue,
+        channel: String = "text",
     ) {
         if (serverUrl.isBlank()) return
         // S1：上报同样走证书锁定——未配 pins 且非测试注入时拒发，防 MITM 窃取/篡改用户行为
         if (pins.isEmpty() && testClient == null) return
         // 先入队再 flush：即使本次发送失败，事件已持久化，
         // 由 JobService / 网络恢复回调 / 下次跳过触发补报（A1）。
-        queue.enqueue(pkg, label, "text", System.currentTimeMillis())
+        queue.enqueue(pkg, label, channel, System.currentTimeMillis())
         flushReportQueue(serverUrl, deviceId, pins, queue)
     }
 

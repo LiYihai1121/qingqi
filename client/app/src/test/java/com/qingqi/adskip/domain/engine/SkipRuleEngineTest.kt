@@ -395,5 +395,8 @@ class SkipRuleEngineTest {
         assertEquals("跳过", result?.target?.text)
         // 关键契约：命中通道必须是选择器（同节点也满足文本通道，但选择器优先）
         assertEquals(MatchChannel.SELECTOR, result?.channel)
+        assertEquals("selector", result?.channel?.reportChannel)
+        assertEquals("text", MatchChannel.TEXT.reportChannel)
+        assertEquals("viewId", MatchChannel.VIEW_ID.reportChannel)
     }
 }
