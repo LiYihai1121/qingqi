@@ -35,8 +35,11 @@ class RulesRepository(private val store: RulesStore) {
         if (store.isPackageDisabled(pkg)) {
             return RuleSet(emptyList(), emptyList(), disabled = true)
         }
-        val cacheKey = "$pkg:$version"
-        cache[cacheKey]?.let { return it }
+        val cacheKey = synchronized(cache) {
+            val key = "$pkg:$version"
+            cache[key]?.let { return it }
+            key
+        }
 
         val keywords = (store.globalKeywords() + store.pkgKeywords(pkg))
             .filter { it.isNotBlank() }
@@ -51,7 +54,11 @@ class RulesRepository(private val store: RulesStore) {
             selectors = selectors,
             gestureFallback = store.pkgGestureFallback(pkg),
         )
-        cache[cacheKey] = ruleSet
+        synchronized(cache) {
+            if (cacheKey == "$pkg:$version") {
+                cache[cacheKey] = ruleSet
+            }
+        }
         return ruleSet
     }
 
@@ -95,9 +102,10 @@ class RulesRepository(private val store: RulesStore) {
 
     /** 使缓存失效 */
     private fun invalidate() {
-        version++
-        // LinkedHashMap 非线程安全，但本仓库的所有写入都在主线程（UI 编辑/同步回调），
-        // 读路径 ruleSetFor 亦同线程；service 侧高频读取经 SafetyGuard 串行消费，无并发写。
-        synchronized(cache) { cache.clear() }
+        // LinkedHashMap(accessOrder = true) 在 get() 也会修改内部双向链表，读写均需持锁
+        synchronized(cache) {
+            version++
+            cache.clear()
+        }
     }
 }

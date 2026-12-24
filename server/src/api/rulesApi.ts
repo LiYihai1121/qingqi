@@ -5,7 +5,6 @@ import * as defaultLimiter from "../middleware/rateLimit";
 import { createHttpUtils, type Handler } from "../utils/httpUtil";
 import { createValidator } from "../utils/validate";
 import { createSigner } from "../utils/sign";
-import { createReportsApi } from "./reportsApi";
 
 export function createRulesApi(
   config: Config = defaultConfig,
@@ -18,7 +17,6 @@ export function createRulesApi(
   const { jsonResponse, errorJson, statusResponse, readBody, safeJsonParse, errorResponseFrom } = createHttpUtils(config);
   const { cleanRules, isValidPackage } = createValidator(config);
   const { RULES_SIGNATURE_HEADER, signRulesBody } = createSigner(config);
-  const reportsApi = createReportsApi(config, store, limiter);
 
   /**
    * 规则下发响应：对「即将发出的字节串原文」做 HMAC-SHA256 签名。
@@ -215,10 +213,8 @@ export function createRulesApi(
     v1_latest,
     v0_publish,
     v1_publish,
-    v0_skip: reportsApi.v0_skip,
-    v1_batchReport: reportsApi.v1_batchReport,
     v1_testRule,
   };
 }
 
-export const { v0_latest, v1_latest, v0_publish, v1_publish, v0_skip, v1_batchReport, v1_testRule } = createRulesApi();
+export const { v0_latest, v1_latest, v0_publish, v1_publish, v1_testRule } = createRulesApi();

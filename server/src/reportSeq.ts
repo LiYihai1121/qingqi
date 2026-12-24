@@ -1,6 +1,3 @@
-import type { Config } from "./config";
-import { config as defaultConfig } from "./config";
-
 /**
  * 上报幂等：`(deviceId, epoch)` + `seq` 高水位（DESIGN-SERVER-MOBILE-READINESS §5.1 A2）。
  *
@@ -36,7 +33,7 @@ interface Watermark {
 const MAX_KEYS = 50_000;
 const TTL_MS = 24 * 60 * 60 * 1000;
 
-export function createReportSeqTracker(cfg: Config = defaultConfig) {
+export function createReportSeqTracker() {
   const marks = new Map<string, Watermark>();
 
   function evict(): void {

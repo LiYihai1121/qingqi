@@ -247,4 +247,57 @@ class RulesRepositoryTest {
         assertTrue(repo.ruleSetFor("com.youku.phone").gestureFallback)
         assertFalse(repo.ruleSetFor("com.other.app").gestureFallback)
     }
+
+    @Test
+    fun `concurrent ruleSetFor and invalidation remain thread safe`() {
+        // LinkedHashMap(accessOrder = true) 在 get() 与超过容量淘汰时都会修改内部双向链表；
+        // 多线程并发读取 + 失效写入不得抛出 ConcurrentModificationException 或破坏链表结构。
+        val store = object : RulesStore {
+            @Volatile
+            private var kw = listOf("跳过")
+            override fun globalKeywords(): List<String> = kw
+            override fun globalViewIds(): List<String> = listOf("skip")
+            override fun globalSelectors(): List<String> = emptyList()
+            override fun pkgKeywords(pkg: String): List<String> = emptyList()
+            override fun pkgViewIds(pkg: String): List<String> = emptyList()
+            override fun pkgSelectors(pkg: String): List<String> = emptyList()
+            override fun pkgGestureFallback(pkg: String): Boolean = false
+            override fun isPackageDisabled(pkg: String): Boolean = false
+            override fun saveKeywords(list: List<String>) {
+                kw = list.toList()
+            }
+            override fun setPackageDisabled(pkg: String, disabled: Boolean) = Unit
+            override fun replaceAllRules(
+                keywords: List<String>,
+                viewIds: List<String>,
+                selectors: List<String>,
+                pkgRules: Map<String, CloudPkgRule>,
+                disabled: List<String>,
+            ) {
+                kw = keywords.toList()
+            }
+        }
+        val repo = newRepo(store)
+        val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+        val threads = (0 until 4).map { tid ->
+            Thread {
+                try {
+                    for (i in 0 until 500) {
+                        if (tid == 0 && i % 25 == 0) {
+                            repo.saveKeywords(listOf("跳过$i"))
+                        } else {
+                            // 80 个不同包名超过 LRU 容量 64，触发 accessOrder 重排与 removeEldestEntry
+                            val rs = repo.ruleSetFor("com.pkg.app${(tid * 17 + i) % 80}")
+                            assertFalse(rs.keywords.isEmpty())
+                        }
+                    }
+                } catch (t: Throwable) {
+                    errors.add(t)
+                }
+            }
+        }
+        threads.forEach { it.start() }
+        threads.forEach { it.join(5000) }
+        assertTrue("并发访问缓存不得抛异常: $errors", errors.isEmpty())
+    }
 }

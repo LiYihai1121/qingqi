@@ -6,6 +6,8 @@ import * as http from "node:http";
 import { startServer } from "../server";
 import { config } from "../src/config";
 import { createStore } from "../src/storage/store";
+import { createApi } from "../src/api";
+import { createRateLimiter } from "../src/middleware/rateLimit";
 
 /**
  * `startServer` 的返回类型把 `port` 标成可选（真实实现总会绑定），
@@ -227,6 +229,46 @@ test("graceful shutdown drains an in-flight upload before disposing storage", as
     expect(JSON.parse(fs.readFileSync(path.join(dir, "stats", `${day}.json`), "utf8")).byApp["com.example"].count).toBe(1);
   } finally {
     await server.closeGracefully();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("createApi.dispose clears report sequence watermarks on shutdown", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "qingqi-api-dispose-"));
+  const cfg = {
+    ...config,
+    DB_FILE: path.join(dir, "adskip.db"),
+    RULES_FILE: path.join(dir, "rules.json"),
+    STATS_DIR: path.join(dir, "stats"),
+    BACKUP_DIR: path.join(dir, "backups"),
+  };
+  const store = createStore(cfg);
+  const limiter = createRateLimiter(cfg);
+  const api = createApi(cfg, store, limiter);
+  const makeBatchReq = () =>
+    new Request("http://127.0.0.1/api/v1/reports/batch", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        deviceId: "device-dispose-01",
+        epoch: "epoch-dispose-0001",
+        events: [{ seq: 1, pkg: "com.example.app", channel: "text", ts: Date.now() }],
+      }),
+    });
+  try {
+    const r1 = await api.handleApi(makeBatchReq(), new URL("http://127.0.0.1/api/v1/reports/batch"), { ip: "127.0.0.1" });
+    expect(((await r1.json()) as any).accepted).toBe(1);
+    const r2 = await api.handleApi(makeBatchReq(), new URL("http://127.0.0.1/api/v1/reports/batch"), { ip: "127.0.0.1" });
+    expect(((await r2.json()) as any).duplicates).toBe(1);
+
+    // dispose 后高水位表与定时器被回收，同一 (deviceId, epoch, seq=1) 不再命中内存旧水位
+    api.dispose();
+    const r3 = await api.handleApi(makeBatchReq(), new URL("http://127.0.0.1/api/v1/reports/batch"), { ip: "127.0.0.1" });
+    expect(((await r3.json()) as any).accepted).toBe(1);
+  } finally {
+    api.dispose();
+    store.dispose();
+    limiter.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -19,7 +19,7 @@ export function createReportsApi(
    * 上报幂等高水位（epoch+seq，REPORT_IDEMPOTENCY=off 时置空走旧路径）。
    * 每实例一份：水位是运行期状态，重启即丢（设计 §7-4 接受的取舍）。
    */
-  const seqTracker = config.REPORT_IDEMPOTENCY ? createReportSeqTracker(config) : null;
+  const seqTracker = config.REPORT_IDEMPOTENCY ? createReportSeqTracker() : null;
 
   const v0_skip: Handler = async (req, _url, ctx) => {
     if (!limitWrite(req, ctx.ip)) return errorJson(429, "rate limited");
@@ -84,7 +84,11 @@ export function createReportsApi(
     });
   };
 
-  return { v0_skip, v1_batchReport };
+  function dispose(): void {
+    seqTracker?.dispose();
+  }
+
+  return { v0_skip, v1_batchReport, dispose };
 }
 
 export const { v0_skip, v1_batchReport } = createReportsApi();
